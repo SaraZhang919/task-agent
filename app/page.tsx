@@ -3,31 +3,29 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Message } from '@/lib/agent'
 
-function renderMarkdown(text: string) {
+function renderContent(text: string): string {
   return text
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
     .replace(/^### (.+)$/gm, '<h3>$1</h3>')
     .replace(/^## (.+)$/gm, '<h2>$1</h2>')
     .replace(/^- (.+)$/gm, '<li>$1</li>')
-    .replace(/(<li>[\s\S]*?<\/li>)/g, '<ul>$1</ul>')
-    .replace(/\n\n/g, '</p><p>')
-    .replace(/^(?!<[hul])/gm, '')
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(line => {
-      if (line.startsWith('<h') || line.startsWith('<ul') || line.startsWith('<li')) return line
-      return `<p>${line}</p>`
+    .replace(/(<li>[\s\S]*?<\/li>(\n|$))+/g, (match) => `<ul>${match}</ul>`)
+    .split('\n\n')
+    .map(block => {
+      block = block.trim()
+      if (!block) return ''
+      if (block.startsWith('<h') || block.startsWith('<ul')) return block
+      return `<p>${block}</p>`
     })
     .join('')
 }
 
 const QUICK_PROMPTS = [
-  "I need to write our Q3 investor update",
-  "I'm hiring our first Head of Sales",
-  "I have to respond to a key customer complaint",
-  "I'm preparing our monthly team all-hands",
+  "I'm about to write our monthly investor update",
+  "I need to have a tough performance conversation with a senior hire",
+  "We're deciding whether to kill a product feature",
+  "I have to prepare for a key enterprise sales pitch",
+  "I'm onboarding our first non-founding employee",
 ]
 
 export default function Home() {
@@ -35,36 +33,29 @@ export default function Home() {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [streaming, setStreaming] = useState('')
-  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [])
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, streaming])
 
-  useEffect(() => { scrollToBottom() }, [messages, streaming, scrollToBottom])
-
-  const sendMessage = useCallback(async (text: string) => {
+  const send = useCallback(async (text: string) => {
     if (!text.trim() || loading) return
-
     const userMsg: Message = { role: 'user', content: text.trim() }
-    const newMessages = [...messages, userMsg]
-    setMessages(newMessages)
+    const next = [...messages, userMsg]
+    setMessages(next)
     setInput('')
     setLoading(true)
     setStreaming('')
-
-    if (textareaRef.current) {
-      textareaRef.current.style.height = '44px'
-    }
+    if (textareaRef.current) textareaRef.current.style.height = '22px'
 
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: newMessages }),
+        body: JSON.stringify({ messages: next }),
       })
-
       if (!res.ok) throw new Error('API error')
 
       const reader = res.body!.getReader()
@@ -74,12 +65,10 @@ export default function Home() {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        const lines = decoder.decode(value).split('\n')
-        for (const line of lines) {
+        for (const line of decoder.decode(value).split('\n')) {
           if (line.startsWith('data: ') && line !== 'data: [DONE]') {
             try {
-              const { text } = JSON.parse(line.slice(6))
-              full += text
+              full += JSON.parse(line.slice(6)).text
               setStreaming(full)
             } catch {}
           }
@@ -88,59 +77,70 @@ export default function Home() {
 
       setMessages(prev => [...prev, { role: 'assistant', content: full }])
       setStreaming('')
-    } catch (err) {
+    } catch {
       setMessages(prev => [...prev, {
         role: 'assistant',
-        content: 'Something went wrong. Check your API key and try again.'
+        content: 'Something went wrong. Please check your API key.'
       }])
     } finally {
       setLoading(false)
     }
   }, [messages, loading])
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      sendMessage(input)
+      send(input)
     }
   }
 
-  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+  const onInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value)
-    e.target.style.height = '44px'
-    e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'
+    e.target.style.height = '22px'
+    e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px'
   }
 
-  const resetChat = () => {
-    setMessages([])
-    setStreaming('')
-    setInput('')
-  }
+  const isEmpty = messages.length === 0 && !streaming
 
   return (
     <div className="app">
+
       {/* Header */}
       <header className="header">
-        <div className="header-logo">
-          <div className="header-icon">⬡</div>
+        <div className="header-left">
+          <div className="header-icon">
+            <svg viewBox="0 0 12 12"><path d="M6 1L7.5 4.5H11L8 7L9.5 11L6 8.5L2.5 11L4 7L1 4.5H4.5L6 1Z"/></svg>
+          </div>
           <span className="header-title">Growth Agent</span>
         </div>
-        <span className="header-badge">GPT-4o mini · task diagnosis</span>
-        <button className="new-chat-btn" onClick={resetChat}>new session</button>
+        <div className="header-right">
+          <span className="header-model">gpt-4o-mini</span>
+          {!isEmpty && (
+            <button className="btn-ghost" onClick={() => { setMessages([]); setStreaming('') }}>
+              New session
+            </button>
+          )}
+        </div>
       </header>
 
-      {/* Messages */}
+      {/* Content */}
       <div className="messages">
-        {messages.length === 0 && !streaming ? (
-          <div className="empty-state">
-            <div className="empty-icon">◈</div>
-            <div className="empty-title">What are you about<br /><em>to work on?</em></div>
-            <div className="empty-subtitle">
-              Describe a task and I'll diagnose whether it's pure execution or genuine learning — then guide you through it properly.
-            </div>
-            <div className="quick-prompts">
+        {isEmpty ? (
+          <div className="empty">
+            <span className="empty-eyebrow">Task diagnosis</span>
+            <h1 className="empty-heading">
+              What are you about<br />
+              <em>to work on?</em>
+            </h1>
+            <p className="empty-body">
+              Describe a task and I'll help you figure out whether it's pure execution, 
+              where the learning is hiding, and how to approach it so you're actually 
+              building judgment — not just getting things done.
+            </p>
+            <div className="empty-prompts">
+              <div className="empty-prompt-label">Try one of these</div>
               {QUICK_PROMPTS.map((p, i) => (
-                <button key={i} className="quick-prompt" onClick={() => sendMessage(p)}>
+                <button key={i} className="prompt-chip" onClick={() => send(p)}>
                   {p}
                 </button>
               ))}
@@ -150,36 +150,36 @@ export default function Home() {
           <>
             {messages.map((msg, i) => (
               <div key={i} className={`message ${msg.role}`}>
-                <div className="message-avatar">
-                  {msg.role === 'user' ? 'you' : '◈'}
+                <div className="message-meta">
+                  {msg.role === 'user' ? 'You' : 'Agent'}
                 </div>
                 <div
-                  className="message-content"
+                  className="message-body"
                   dangerouslySetInnerHTML={{
                     __html: msg.role === 'assistant'
-                      ? renderMarkdown(msg.content)
+                      ? renderContent(msg.content)
                       : msg.content
                   }}
                 />
               </div>
             ))}
 
-            {/* Streaming message */}
             {streaming && (
               <div className="message assistant">
-                <div className="message-avatar">◈</div>
+                <div className="message-meta">Agent</div>
                 <div
-                  className="message-content"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(streaming) + '<span class="cursor"></span>' }}
+                  className="message-body"
+                  dangerouslySetInnerHTML={{
+                    __html: renderContent(streaming) + '<span class="cursor"></span>'
+                  }}
                 />
               </div>
             )}
 
-            {/* Thinking indicator */}
             {loading && !streaming && (
               <div className="message assistant">
-                <div className="message-avatar">◈</div>
-                <div className="message-content">
+                <div className="message-meta">Agent</div>
+                <div className="message-body">
                   <div className="thinking">
                     <span /><span /><span />
                   </div>
@@ -188,32 +188,33 @@ export default function Home() {
             )}
           </>
         )}
-        <div ref={messagesEndRef} />
+        <div ref={bottomRef} />
       </div>
 
       {/* Input */}
       <div className="input-area">
-        <div className="input-row">
+        <div className="input-wrap">
           <textarea
             ref={textareaRef}
             className="input-box"
-            placeholder="Describe a task or answer the agent's question..."
+            placeholder={isEmpty ? "Describe what you're about to work on..." : "Reply..."}
             value={input}
-            onChange={handleTextareaChange}
-            onKeyDown={handleKeyDown}
+            onChange={onInput}
+            onKeyDown={onKeyDown}
             rows={1}
             disabled={loading}
           />
           <button
             className="send-btn"
-            onClick={() => sendMessage(input)}
+            onClick={() => send(input)}
             disabled={!input.trim() || loading}
           >
             ↑
           </button>
         </div>
-        <div className="input-hint">Enter to send · Shift+Enter for new line</div>
+        <div className="input-hint">Enter to send · Shift + Enter for new line</div>
       </div>
+
     </div>
   )
 }
